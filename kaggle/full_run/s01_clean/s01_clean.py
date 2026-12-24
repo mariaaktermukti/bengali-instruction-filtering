@@ -71,6 +71,7 @@ CONFIG = {
     "MIN_RESP_CHARS":  20,           # relaxed to 2 for domains where short answers are correct
     "MAX_RESP_CHARS":  12_000,
     "MIN_BN_PROSE_RATIO": 0.60,      # Bengali share of letters AFTER removing code / LaTeX / URLs
+    "CODE_AWARE_LANGUAGE": True,     # v2: in the code domain also strip unfenced code lines before the ratio
     "MAX_DUP_LINE_FRAC":  0.50,      # Gopher-style repetition limits, loosened: at Gopher's 0.15–0.30 step-by-step
     "MAX_TOP2GRAM_FRAC":  0.20,      # answers that quote the question get flagged. Not applied to math, whose
     "MAX_DUP5GRAM_FRAC":  0.50,      # LaTeX-stripped skeleton ("সমাধান করি: …") is repetitive by design.
@@ -290,8 +291,15 @@ def prose_only(s):
         s = rx.sub(" ", s)
     return s
 
-def bn_prose_ratio(s):
+# v2 fix: unfenced code lines counted as English prose and dropped 20.7% of code rows (3,038) on "language"
+CODE_LINE = re.compile(r"^(?![^\n]*[ঀ-৿])(?:[^\n]*[;{}=<>()\[\]][^\n]*|[ \t]*(?:def|class|import|from|return|for|while|"
+                       r"if|elif|else|try|except|print|public|private|static|void|int|const|let|var|function|#include)\b[^\n]*)$",
+                       re.M)   # no Bengali letter + code symbol, or a lowercase keyword at line start = a code line
+
+def bn_prose_ratio(s, code=False):
     p = prose_only(s)
+    if code and CONFIG["CODE_AWARE_LANGUAGE"]:
+        p = CODE_LINE.sub(" ", p)
     b, l = len(BN_CH.findall(p)), len(LATIN_CH.findall(p))
     return b / (b + l) if (b + l) else 1.0          # pure math / code: nothing to judge
 
@@ -346,7 +354,7 @@ FILTER_ORDER = ["length", "mojibake", "template_artifact", "identity_refusal", "
 def heuristic_flags(instr, resp, domain):
     C = CONFIG
     min_resp = 2 if domain in SHORT_ANSWER_DOMAINS else C["MIN_RESP_CHARS"]
-    ri, ro = bn_prose_ratio(instr), bn_prose_ratio(resp)
+    ri, ro = bn_prose_ratio(instr, domain == "code"), bn_prose_ratio(resp, domain == "code")
     lang_ok = (max(ri, ro) if domain == "translation" else min(ri, ro)) >= C["MIN_BN_PROSE_RATIO"]
     latin_run = 0 if domain in ("translation", "code") else max(max_latin_run(instr), max_latin_run(resp))
     dup_line, top2, dup5 = repetition_stats(resp) if domain != "math" else (0.0, 0.0, 0.0)

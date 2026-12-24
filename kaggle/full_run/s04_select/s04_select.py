@@ -91,8 +91,12 @@ pool["parse_ok"] = (pool["complexity_en_mass"] > JUDGE_MIN_MASS) & (pool["qualit
 pool["c"] = pool["complexity_en"]; pool["q"] = pool["quality_en"]
 pool["s"] = pool["c"] * pool["q"]                      # DEITA: complexity × quality (not q²)
 
-emb_ids = json.loads(Path(find_input("full/scores/embedding_ids.json")).read_text())
-E_raw = np.load(find_input("full/scores/embeddings.npy"))
+# v2 attaches the old and the new embeddings: take the file that covers the most pool rows
+emb_dir = max((Path(h).parent for h in glob.glob(f"{INPUT}/**/full/scores/embedding_ids.json", recursive=True)),
+              key=lambda d: len(set(json.loads((d / "embedding_ids.json").read_text())) & set(pool["id"])))
+log(f"embeddings from {emb_dir}")
+emb_ids = json.loads((emb_dir / "embedding_ids.json").read_text())
+E_raw = np.load(emb_dir / "embeddings.npy")
 pos = {i: k for k, i in enumerate(emb_ids)}
 missing = [i for i in pool["id"] if i not in pos]
 if missing:

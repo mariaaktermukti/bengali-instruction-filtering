@@ -1,6 +1,6 @@
 {
-  "id": "habiburrahman153/bn-full-s03-judge-03",
-  "title": "bn-full-s03-judge-03",
+  "id": "habiburrahman153/bn-full-s03-judge-v2",
+  "title": "bn-full-s03-judge-v2",
   "code_file": "s03_judge.py",
   "language": "python",
   "kernel_type": "script",
@@ -11,9 +11,8 @@
   "machine_shape": "NvidiaTeslaT4",
   "dataset_sources": [],
   "kernel_sources": [
-    "habiburrahman153/bn-full-s01-clean",
-    "habiburrahman153/bn-full-s03-judge-01",
-    "habiburrahman153/bn-full-s03-judge-02"
+    "habiburrahman153/bn-full-s01-clean-v2",
+    "habiburrahman153/bn-full-s03-judge-03"
   ],
   "competition_sources": [],
   "model_sources": [],

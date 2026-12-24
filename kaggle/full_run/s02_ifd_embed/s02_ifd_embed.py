@@ -173,6 +173,9 @@ if __name__ == "__main__":
     import torch
     n_gpu = torch.cuda.device_count()
     print("GPUs:", n_gpu, [torch.cuda.get_device_name(i) for i in range(n_gpu)])
+    if os.environ.get("EMBED_ONLY", "1") == "1":   # v2 pool (code-aware filter): B, C, E need embeddings, not IFD. "0" = full Stage 2
+        embeddings(pd.read_parquet(find_input("full/pool/pool_clean.parquet"), columns=["id", "instruction", "output"]))
+        sys.exit(0)
     workers = [subprocess.Popen([sys.executable, __file__, "ifd", str(k), str(n_gpu)],
                                 env={**os.environ, "CUDA_VISIBLE_DEVICES": str(k)}) for k in range(n_gpu)]
     codes = [w.wait() for w in workers]

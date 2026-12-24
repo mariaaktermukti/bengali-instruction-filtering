@@ -1,6 +1,6 @@
 {
-  "id": "habiburrahman153/bn-full-s02-ifd-embed",
-  "title": "bn-full-s02-ifd-embed",
+  "id": "habiburrahman153/bn-full-s02-embed-v2",
+  "title": "bn-full-s02-embed-v2",
   "code_file": "s02_ifd_embed.py",
   "language": "python",
   "kernel_type": "script",
@@ -10,7 +10,9 @@
   "enable_internet": true,
   "machine_shape": "NvidiaTeslaT4",
   "dataset_sources": [],
-  "kernel_sources": ["habiburrahman153/bn-full-s01-clean"],
+  "kernel_sources": [
+    "habiburrahman153/bn-full-s01-clean-v2"
+  ],
   "competition_sources": [],
   "model_sources": [],
   "keywords": []

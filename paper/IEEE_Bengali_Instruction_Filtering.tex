@@ -1,0 +1,374 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{url}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+% IEEE MIAC 2027 is double-blind: keep \blindtrue for submission, use \blindfalse for camera-ready.
+\newif\ifblind
+\blindtrue
+
+\begin{document}
+
+\title{Evaluating Data-Quality Filtering Strategies for Bengali Instruction Tuning}
+
+\ifblind
+\author{\IEEEauthorblockN{Anonymous Authors}
+\IEEEauthorblockA{\textit{Affiliation withheld for double-blind review}}}
+\else
+\author{
+\IEEEauthorblockN{Habibur Rahman}
+\IEEEauthorblockA{\textit{Programming Hero, Dhaka, Bangladesh}\\
+h.r.sihab155@gmail.com}
+\and
+\IEEEauthorblockN{Maria Akter Mukti}
+\IEEEauthorblockA{\textit{Programming Hero, Dhaka, Bangladesh}\\
+mariamukti051@gmail.com}
+\and
+\IEEEauthorblockN{Shadman Kabir}
+\IEEEauthorblockA{\textit{Programming Hero, Dhaka, Bangladesh}\\
+shadmankabir19@gmail.com}
+\and
+\IEEEauthorblockN{Md. Sabbir Ahmed}
+\IEEEauthorblockA{\textit{Supervisor}\\
+\textit{Programming Hero, Dhaka, Bangladesh}\\
+msahmeds1997@gmail.com}
+\and
+\IEEEauthorblockN{Arif Shakil}
+\IEEEauthorblockA{\textit{Supervisor}\\
+\textit{Programming Hero, Dhaka, Bangladesh}\\
+smash.shakil@gmail.com}
+\thanks{Maria Akter Mukti and Habibur Rahman contributed equally to this work and share first authorship.}
+% \and
+% \IEEEauthorblockN{Imtiaz Hasan}
+% \IEEEauthorblockA{\textit{Team NeuralSight}\\
+% imhasan1062@gmail.com}
+% \and
+% \IEEEauthorblockN{Mashiur Rahman Sabbir}
+% \IEEEauthorblockA{\textit{Team NeuralSight}\\
+% moshiurrahman.datawizard@gmail.com}
+ }
+\fi
+
+\maketitle
+
+\begin{abstract}
+Instruction tuning depends on clean training data, but public Bengali instruction corpora are large, noisy, and mostly synthetic. Whether English data-selection methods transfer to Bengali is untested. This study compares filtering and subset-selection methods on the open Bangla-Instruct dataset. Heuristic filters, exact and MinHash deduplication, and benchmark decontamination reduced a domain-stratified sample of 100,000 rows to 91,120 clean rows. A Qwen2.5-7B-Instruct judge scored every row on complexity and quality. Six arms came from the clean pool: the full pool (Arm A) and five 10,000-row subsets chosen by random sampling, DEITA-style selection with an embedding diversity filter ($\tau = 0.74$), quality-only selection, score-only selection, and Instruction-Following Difficulty (IFD). Sixteen LoRA adapters were trained on Qwen2.5-0.5B-Instruct, with three seeds per subset arm, and compared on held-out cross-entropy loss with two-sided paired bootstrap tests. The full pool reached the lowest held-out loss (0.7169). No 10,000-row selection rule beat random sampling (0.8126). DEITA-style selection had higher per-example loss ($+0.0254$, $p < 0.001$) and tied random sampling on token-weighted loss. Judge scoring under-selected programming code: only 1.3\% of code rows passed the score cut, against 11.0\% of math and 15.2\% of open-QA rows, and code explained 78.4\% of the loss gap to random sampling. Excluding code prompts, every selection rule still lost to random sampling ($p < 0.001$). With identical scores, the diversity filter lowered held-out loss by 0.0281 ($p < 0.001$). On 100 human-annotated rows, the judge agreed with annotators on complexity ($\rho = 0.543$) but not on quality ($\rho = 0.078$).
+\end{abstract}
+
+\begin{IEEEkeywords}
+Bengali instruction tuning, data-quality filtering, subset selection, LLM-as-a-judge, diversity filtering, low-resource NLP
+\end{IEEEkeywords}
+
+\section{Introduction}
+The training of a large language model (LLM) is performed using supervised instruction-response pairs in which it learns to follow commands issued to it by users. This process results in significant improvements on English benchmarks based on a small, selected training set. However, the situation for the Bengali language is different because of different data properties associated with it. Approximately 237 million native speakers speak Bengali. A majority of the existing public instruction response pairs are created based on machine translations or synthetic approaches. Machine translation-based datasets suffer from unnatural phrasing due to the translation process, whereas synthetic datasets suffer from the presence of factual inaccuracies and repetitions.
+
+Training large Bengali corpora demands extensive GPU usage. Subset selection helps lower the cost of training by retaining only the useful rows. Many approaches to subset selection rely on an LLM to rank rows or a perplexity score for ranking purposes. It is not clear, however, how effective subset selection will be for Bengali since no one has tested the methods of English subset selection for a Bengali setting. In addition, it is worth noting that Bengali tokenizers generate long sequences of tokens compared to word tokenizations in English. LLM judges are also less likely to have good factual coverage of the domain in Bengali, and automated filters may eliminate technical domains of interest (such as programming code).
+
+This paper presents a controlled experiment where data-quality filtering and subset selection for Bengali instruction tuning are compared. Each experiment uses the open Bangla-Instruct dataset and open-weight models trained on Kaggle free GPUs. Four hypotheses motivate the experiments:
+\begin{itemize}
+    \item H1: DEITA-style complexity-by-quality selection with diversity filtering (Arm C) outperforms random selection of 10,000 rows (Arm B).
+    \item H2: Embedding-based diversity filtering (Arm C) outperforms raw score-only selection (Arm E).
+    \item H3: Instruction-Following Difficulty (IFD) selection (Arm F) stays competitive per training token.
+    \item H4: The scores for complexity and quality provided by an LLM are aligned with annotations made by human annotators on Bengali data.
+\end{itemize}
+
+The study builds a reproducible nine-stage cleaning, scoring, and selection pipeline for Bengali data. The experiments report a negative result for naive LLM-judged subset selection on Bengali instructions. Domain loss breakdowns and human judge checks identify the exact causes of this negative result. A controlled ablation also shows that calibrated embedding diversity filtering lowers held-out loss relative to score-only selection.
+
+\section{Literature Review}
+
+\subsection{Bengali Large Language Models and Datasets}
+Researchers built several open Bengali LLMs in recent years. Zehady et al. created BanglaLlama from 172,000 OpenOrca samples and 52,000 Alpaca samples translated via the Google Cloud Translation API \cite{banglallama}. The BanglaLlama project skipped post-processing and quality filtering on the translated corpus. Machine translation introduced literal phrasing and translation loss into the Bengali pairs. Nahin et al. released TituLLMs with continual pretraining and a Bengali benchmark suite \cite{titullms}. Raihan et al. introduced TigerLLM with the 10-million-token Bangla-TextBook corpus and the synthetic Bangla-Instruct dataset \cite{tigerllm}. GPT-4o and Claude-3.5-Sonnet generated the Bangla-Instruct pairs from volunteer seed tasks. TigerLLM used a multi-stage filtering pipeline without testing individual filtering steps separately.
+
+Recent evaluation papers documented structural bottlenecks in Bengali LLM performance. Mahfuz et al. tested Bengali understanding and generation across seven downstream tasks \cite{toolate}. Their COLING 2025 study found severe tokenization inefficiency, inconsistent script generation, and machine-translation bias. Bhowmik et al. translated eight English reasoning datasets into Bengali with GPT-4o-mini \cite{evalbengali}. Those authors measured an inverse correlation between token fragmentation and accuracy across ten open-source LLMs.
+
+\subsection{Data Selection for Instruction Tuning}
+Automatic data selection became popular in English instruction tuning. Chen et al. proposed AlpaGasus for filtering Alpaca-52k down to 9,000 rows using a single LLM accuracy score \cite{alpagasus}. AlpaGasus beat full-dataset training on four test sets at lower compute cost. Single-dimension scoring removed roughly 88\% of coding samples. Liu et al. introduced DEITA for combining evolved complexity, evolved quality, and embedding-based diversity filtering \cite{deita}. DEITA trained LLaMA-7B scorers on ChatGPT annotations and selected 6,000 English examples with strong MT-Bench gains. The DEITA paper evaluated only English datasets and ChatGPT-family judges.
+
+Other studies tested difficulty metrics, automatic revision, and diversity signals. Li et al. defined the Instruction-Following Difficulty (IFD) score in Cherry-LLM for self-guided selection \cite{cherryllm}. Li et al. later proposed Superfiltering for weak-to-strong IFD estimation \cite{superfiltering}. Liu et al. developed CoachLM for automatic instruction revision on Alpaca-52k \cite{coachlm}. Bukharin et al. showed the benefit of data diversity for stable instruction tuning across four English corpora \cite{diversitymatters}. Chia et al. proposed InstructEval for multi-task evaluation of instruction-tuned models \cite{instructeval}. Ivison et al. examined large-scale data selection trade-offs across mixed instruction pools \cite{largescale}. Wang et al. published a survey of instruction data selection methods \cite{wangsurvey}. Their survey noted the absence of uniform evaluation protocols and a heavy focus on English benchmarks.
+
+Prior studies left two open gaps for Bengali. Earlier work never compared LLM-judged selection, IFD selection, diversity filtering, and random sampling under one controlled Bengali protocol. Human validation of Bengali LLM judge scores also remained absent from the literature.
+
+\section{Methodology}
+Fig.~\ref{fig:pipeline} summarizes the full pipeline from raw data to held-out evaluation.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/pipeline.jpeg}
+\caption{Overview of the cleaning, scoring, selection, and evaluation pipeline. Arms C, D, and E use the LLM judge scores, Arm C adds an embedding diversity filter, and Arm F uses IFD.}
+\label{fig:pipeline}
+\end{figure*}
+
+\subsection{Dataset and Cleaning Pipeline}
+The source corpus is \texttt{md-nishat-008/Bangla-Instruct} on Hugging Face under an MIT license. The full release has 342,390 synthetic instruction-response pairs from GPT-4o and Claude-3.5. A domain-stratified sampler drew 100,000 pool rows and 500 held-out test rows with random seed 42. The held-out split stayed out of every training run.
+
+All rows went through a deterministic four-stage cleaning pipeline. Text normalization applied \texttt{ftfy} and Unicode NFC normalization. The normalizer preserved Bengali zero-width joiners (ZWJ and ZWNJ) and kept fenced code blocks byte-identical. Ten heuristic filters then dropped noisy rows based on length, mojibake, template artifacts, Bengali language ratio, translationese, prompt echoing, truncation, character spam, repetition, and identity refusals. Deduplication removed exact duplicates and MinHash-LSH near-duplicates (128 permutations, 5-gram shingles, Jaccard $\geq 0.80$). Decontamination dropped rows with 13-gram overlap (8-gram for short texts) against Bengali MMLU, BanglaRQA, mHumanEval-BN, and held-out prompts. Table~\ref{tab:cleaning} lists the row counts after each step. The same filters cut the 500 held-out rows to 470 clean evaluation rows.
+
+\begin{table}[t]
+\centering
+\caption{Data Cleaning and Decontamination Pipeline Summary}
+\label{tab:cleaning}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Pipeline Stage} & \textbf{Dropped Rows} & \textbf{Remaining Rows} \\
+\midrule
+Domain-stratified pool sample & -- & 100,000 \\
+Heuristic quality filters (10 rules) & 5,081 & 94,919 \\
+Exact deduplication & 2,991 & 91,928 \\
+MinHash-LSH near-deduplication & 736 & 91,192 \\
+Benchmark decontamination (13-gram) & 71 & 91,121 \\
+Final clean pool (schema-verified) & 1 & \textbf{91,120} \\
+\midrule
+Held-out test split (same filters) & 30 & \textbf{470} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Scoring Signals and Embeddings}
+Three automated signals scored all 91,120 clean pool rows. First, \texttt{Qwen2.5-7B-Instruct} acted as the LLM judge in fp16 precision via vLLM tensor parallelism across two NVIDIA T4 GPUs. For each row $x$, the judge rated instruction complexity $c(x)$ and response quality $q(x)$ using an English rubric over digits $1$ to $6$. Continuous scores came from digit-expectation aggregation over normalized digit likelihoods $\tilde{p}_d(x)$:
+\begin{equation}
+s(x) = \sum_{d=1}^{6} d \cdot \tilde{p}_d(x), \quad \tilde{p}_d(x) = \frac{p_d(x)}{\sum_{k=1}^{6} p_k(x)}
+\label{eq:digit}
+\end{equation}
+The judge reached a 1.00 parse rate across all 91,120 rows in roughly 21 GPU hours. A backend check compared vLLM fp16 against Hugging Face fp16 and found a Spearman correlation of 1.000 at 4,374 rows per hour. A 4-bit AWQ version ran 10\% faster at 4,814 rows per hour with a ranking MAE of 0.20 (Spearman 0.962). The pipeline kept full fp16 precision to preserve exact row rankings.
+
+Second, \texttt{Qwen2.5-0.5B-Instruct} computed the Cherry-LLM Instruction-Following Difficulty (IFD) score for each row:
+\begin{equation}
+\text{IFD}(x, y) = \frac{\mathcal{L}(y \mid x)}{\mathcal{L}(y)}
+\label{eq:ifd}
+\end{equation}
+Here $\mathcal{L}(y \mid x)$ is conditioned response loss. The denominator $\mathcal{L}(y)$ is unconditioned response loss. Computing IFD with the exact target base model produced zero missing values and a median IFD of 0.83. Third, \texttt{BGE-M3} produced dense multilingual embeddings for every pool row for cosine-similarity diversity filtering.
+
+\subsection{Subset Selection Arms and Threshold Calibration}
+Six experimental arms tested separate selection rules on the 91,120-row clean pool. Table~\ref{tab:arms} gives the row counts and token totals under both tokenizers. Stage 1 counted tokens with the \texttt{Llama-3.2-1B} tokenizer. Stage 5 training tokenized rows with the \texttt{Qwen2.5-0.5B} tokenizer. Qwen token totals are roughly 9\% lower than Llama token totals. Both tokenizers give identical arm rankings.
+
+\begin{table}[t]
+\centering
+\caption{Experimental Selection Arms and Training Token Counts}
+\label{tab:arms}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+\textbf{Arm} & \textbf{Selection Rule} & \textbf{Rows} & \textbf{Llama (M)} & \textbf{Qwen (M)} \\
+\midrule
+A & Whole clean pool & 91,120 & 111.5 & 102.4 \\
+B & Random selection & 10,000 & 12.2 & 11.2 \\
+C & DEITA ($c \times q$, $\tau = 0.74$) & 10,000 & 15.5 & 14.2 \\
+D & Quality-only (top-$K$ $q$) & 10,000 & 15.5 & 14.2 \\
+E & Score-only ($c \times q$, no div.) & 10,000 & 15.2 & 13.9 \\
+F & Cherry-LLM (top-$K$ IFD) & 10,000 & 10.9 & 10.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Arm C used greedy DEITA-style selection. Candidate rows sorted in descending order of combined score $c(x) \times q(x)$. The selector kept a candidate row only at maximum cosine similarity below threshold $\tau$ against all previously selected rows. An initial threshold of $\tau = 0.90$ left 91.5\% overlap between Arm C and Arm E. A sweep across $\tau \in [0.65, 0.96]$ placed $\tau = 0.74$ near the 25th percentile of pool nearest-neighbor similarity (0.746). At $\tau = 0.74$, overlap between Arm C and Arm E fell to 58.1\%. Mean pairwise similarity dropped to 0.3788. Code share doubled from 1.4\% to 3.0\%.
+
+\subsection{Fine-Tuning and Evaluation Protocol}
+Every arm fine-tuned \texttt{Qwen2.5-0.5B-Instruct} with LoRA adapters ($r = 8$, $\alpha = 16$, dropout $0.05$ on \texttt{q\_proj}, \texttt{k\_proj}, \texttt{v\_proj}, and \texttt{o\_proj}). Training ran for 1 epoch with learning rate $1 \times 10^{-4}$, effective batch size 4 (batch size 1 with 4 gradient accumulation steps), maximum length 3,072 tokens, fp32 weights with fp16 mixed precision, and response-only loss under the Qwen chat template. Arms B through F ran across three random seeds (42, 43, 44). Arm A ran with seed 42 over 22,780 steps in 20.6 GPU hours. Total compute across all nine stages reached roughly 60 to 90 GPU hours on dual NVIDIA T4 sessions.
+
+Held-out cross-entropy loss is the primary metric, computed per example and token-weighted over the 470 held-out rows. For arms with three seeds, per-row losses are averaged over seeds. Arm differences use a two-sided paired bootstrap over held-out rows with 10,000 resamples, $p = 2\min(\Pr[\Delta \le 0], \Pr[\Delta \ge 0])$, so $p < 0.001$ means no resample crossed zero. Bengali MMLU (14,042 questions), BanglaRQA (1,488 questions), and greedy responses to the held-out prompts were also produced. Section~\ref{sec:excluded} explains why they are not used to rank the arms. Manual validation scored 100 rows on 1 to 5 complexity and quality scales against \texttt{Qwen2.5-7B-Instruct} (linearly mapped via $1 + (s-1)\times 4/5$) and \texttt{Llama-3.1-8B-Instruct}. A blind 100-item spot-check (50 Arm C rows and 50 Arm B rows) also used \texttt{Llama-3.1-8B-Instruct} as an independent rater.
+
+\section{Experimental Results}
+
+\subsection{Overall Comparison Across Arms}
+Table~\ref{tab:main} gives held-out loss for all seven models (lower is better). Token efficiency equals held-out loss reduction relative to the base model divided by millions of Llama-tokenizer training tokens.
+
+\begin{table*}[t]
+\centering
+\caption{Held-Out Loss Across All Models (Seed Means for Arms B to F; Differences vs. Arm B with 95\% Paired Bootstrap CIs)}
+\label{tab:main}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Model} & \textbf{Tokens (M)} & \textbf{Held-out Loss} & \textbf{$\Delta$ vs. B [95\% CI]} & \textbf{Tok-Wt Loss} & \textbf{$\Delta$ vs. B [95\% CI]} & \textbf{Loss Red./M Tok} \\
+\midrule
+Base & -- & 0.9779 & $+0.1652$ [$+0.154$, $+0.178$] & 0.9386 & $+0.1214$ [$+0.117$, $+0.126$] & -- \\
+Arm A (91.1K) & 111.5 & \textbf{0.7169} & $-0.0957$ [$-0.100$, $-0.091$] & \textbf{0.7188} & $-0.0985$ [$-0.101$, $-0.096$] & 0.0023 \\
+\midrule
+Arm B (Random) & 12.2 & \textbf{0.8126} & -- & \textbf{0.8172} & -- & 0.0136 \\
+Arm C (DEITA) & 15.5 & 0.8380 & $+0.0254$ [$+0.019$, $+0.033$] & 0.8186 & $+0.0014$ [$-0.000$, $+0.003$] & 0.0090 \\
+Arm D (Quality) & 15.5 & 0.8572 & $+0.0446$ [$+0.036$, $+0.054$] & 0.8307 & $+0.0135$ [$+0.008$, $+0.019$] & 0.0078 \\
+Arm E (Score-only) & 15.2 & 0.8661 & $+0.0535$ [$+0.042$, $+0.067$] & 0.8255 & $+0.0083$ [$+0.006$, $+0.011$] & 0.0074 \\
+Arm F (IFD) & 10.9 & 0.8260 & $+0.0133$ [$+0.010$, $+0.016$] & 0.8327 & $+0.0155$ [$+0.013$, $+0.018$] & \textbf{0.0139} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Full-pool training (Arm A) beat every subset arm, with a held-out loss of 0.7169 ($-0.0957$ vs. Arm B, $p < 0.001$). Among the 10,000-row subsets, no selection rule beat random selection (Arm B, 0.8126). Arm C had a higher per-example loss (0.8380, $+0.0254$, $p < 0.001$), which refutes H1. On token-weighted loss, Arm C tied Arm B ($+0.0014$, 95\% CI $[-0.0004, +0.0033]$, $p = 0.14$). Every other subset arm was worse than Arm B on both measures ($p < 0.001$).
+
+Arm F trained on the fewest tokens (10.9M Llama tokens) and achieved the highest loss reduction per million tokens (0.0139). Its held-out loss still stayed above Arm B ($+0.0133$, $p < 0.001$), so H3 holds only for per-token efficiency.
+
+\subsection{Diversity Filter Ablation}
+Arm C and Arm E used the exact same judge scores and differed only in the embedding diversity filter ($\tau = 0.74$). Table~\ref{tab:diversity} compares both arms. Arm C beat Arm E on both loss measures, supporting H2. The diversity filter lowered held-out loss by 0.0281 (95\% CI $[-0.0346, -0.0219]$, $p < 0.001$) and token-weighted loss by 0.0069 ($p < 0.001$). Arm C also increased distinct response diversity from 0.4509 to 0.5033 and embedding coverage from 0.7273 to 0.7459. Among the judge-scored arms (C, D, and E), Arm C reached the highest token efficiency (0.0090 vs. 0.0078 and 0.0074).
+
+\begin{table}[t]
+\centering
+\caption{Controlled Diversity Ablation: Arm C ($\tau = 0.74$) vs. Arm E (No Diversity)}
+\label{tab:diversity}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Metric} & \textbf{Arm C} & \textbf{Arm E} & \textbf{$\Delta$ (C $-$ E)} \\
+\midrule
+Row overlap with Arm E & 58.1\% & 100.0\% & $-41.9\%$ \\
+Mean pairwise embedding sim. & 0.3788 & 0.3909 & $-0.0121$ \\
+Distinct-2 response tokens & 0.5033 & 0.4509 & $+0.0524$ \\
+Embedding space coverage & 0.7459 & 0.7273 & $+0.0186$ \\
+Code domain share & 3.0\% & 1.4\% & $+1.6\%$ \\
+Held-out loss ($\downarrow$) & 0.8380 & 0.8661 & $-0.0281$ \\
+Token-weighted loss ($\downarrow$) & 0.8186 & 0.8255 & $-0.0069$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Domain Filter Bias and Code Representation}
+Stage 1 diagnostics showed uneven heuristic filter drop rates across domains. The language filter dropped 20.7\% of code rows (3,038 rows) because unfenced code counted as English text. The translationese filter dropped 21.0\% of multiple-choice classification rows (366 rows). Drop rates for open-QA and math stayed at 2.1\% and 1.3\%. This filter loss applies to the shared pool, so it does not favor any arm by itself: random Arm B kept the pool's 11.4\% code share. A code-aware rerun of Stage 1, which ignores code-like lines without Bengali letters, recovered only 297 of the 3,038 rows. Most remaining code drops (1,756 of 2,773) had English-only responses, which the filter removes correctly.
+
+The code deficit of the judge-scored arms comes from the judge scores. Only 1.3\% of code rows reached the Arm E cut ($c \times q \geq 23.01$), against 15.2\% of open-QA, 11.0\% of math, and 12.0\% of creative rows. Code made up 3.0\% of Arm C, 1.4\% of Arm E, and 21.2\% of Arm F. Table~\ref{tab:domain} reports per-domain held-out loss across the three largest held-out domains. On the 70 held-out code prompts, Arm C had a loss of 0.9950 compared to 0.8614 for Arm B ($+0.1336$). Code accounted for 78.4\% of the total held-out loss gap between Arm C and Arm B, and 79.1\% of the gap between Arm E and Arm B. The negative result does not depend on code, however. On the 400 non-code held-out rows, every selection arm still had a higher loss than Arm B: Arm C by $+0.0065$ (95\% CI $[+0.0035, +0.0098]$), Arm E by $+0.0131$, Arm F by $+0.0190$, and Arm D by $+0.0232$ (all $p < 0.001$). Fig.~\ref{fig:forest} shows both comparisons. Arm C lost on these rows even though 97\% of its training rows were non-code, against 89\% for Arm B. Arm F reversed this effect with its 21.2\% code share and beat Arm B on code loss (0.8423 vs. 0.8614).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/forest_plot.pdf}
+\caption{Per-example held-out loss of each 10,000-row selection arm relative to random sampling (Arm B), with 95\% paired bootstrap CIs. Positive values are worse than random. On token-weighted loss, Arm C ties Arm B (Table~\ref{tab:main}).}
+\label{fig:forest}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Per-Domain Held-Out Loss and Code Representation Across Arms}
+\label{tab:domain}
+\setlength{\tabcolsep}{2pt}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+\textbf{Model} & \textbf{Code Share} & \textbf{Code ($n$=70)} & \textbf{Math ($n$=174)} & \textbf{Open QA ($n$=163)} \\
+\midrule
+Base & -- & 1.2040 & 0.7786 & 1.0562 \\
+Arm A & 11.4\% & \textbf{0.7836} & \textbf{0.5098} & \textbf{0.8535} \\
+Arm B & 11.4\% & 0.8614 & \textbf{0.6036} & \textbf{0.9542} \\
+Arm C & 3.0\% & 0.9950 & 0.6150 & 0.9564 \\
+Arm D & -- & 1.0285 & 0.6210 & 0.9860 \\
+Arm E & 1.4\% & 1.1454 & 0.6216 & 0.9619 \\
+Arm F & 21.2\% & \textbf{0.8423} & 0.6410 & 0.9589 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\subsection{Seed Variance and the Single-Seed Arm A}
+Held-out loss varied little across seeds (Table~\ref{tab:seed}). The largest range within an arm was 0.0053 (Arm E), and the ranges of Arms B, C, D, and F were 0.0008 to 0.0015. Arm A was trained once because one run costs 20.6 GPU hours. Its gap to Arm B ($-0.0957$) is 18 times the largest seed range, so a second seed would not change the ranking.
+
+\begin{table}[t]
+\centering
+\caption{Held-Out Loss per Training Seed}
+\label{tab:seed}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Model} & \textbf{Seed 42} & \textbf{Seed 43} & \textbf{Seed 44} & \textbf{Range} \\
+\midrule
+Arm A & 0.7169 & -- & -- & -- \\
+Arm B & 0.8130 & 0.8129 & 0.8120 & 0.0010 \\
+Arm C & 0.8377 & 0.8385 & 0.8378 & 0.0008 \\
+Arm D & 0.8567 & 0.8568 & 0.8582 & 0.0015 \\
+Arm E & 0.8627 & 0.8676 & 0.8680 & 0.0053 \\
+Arm F & 0.8266 & 0.8254 & 0.8258 & 0.0012 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Benchmarks and Generations Excluded from Ranking}
+\label{sec:excluded}
+Bengali MMLU and BanglaRQA did not separate the arms. MMLU accuracy stayed between 0.236 and 0.267 for every model, close to the 0.25 chance level of four-option questions. On BanglaRQA, the untrained base model scored the highest F1 (0.2071), above every fine-tuned model (0.1504 to 0.1827). Neither benchmark is used to rank the arms.
+
+Greedy generation on the held-out prompts also degenerated. Between 58.7\% and 85.7\% of outputs reached the 1,536-token cap, and 94\% to 99\% of those capped outputs repeated an 8-word span at least three times. The untrained base model behaved the same way (80.0\% capped, 373 of 376 looping). The training labels included the end-of-turn token, so the loops come from greedy decoding of a 0.5B model, not from fine-tuning. A pairwise judge would favor the longer outputs, and the available judge belonged to the same model family as the trained model and the data scorer. Pairwise preferences are therefore not reported.
+
+\subsection{Human Validation of the LLM Judge and Blind Spot-Check}
+Table~\ref{tab:judgeval} reports agreement between 100 manually annotated rows (1 to 5 scale) and both \texttt{Qwen2.5-7B-Instruct} and \texttt{Llama-3.1-8B-Instruct}. On complexity, \texttt{Qwen2.5-7B-Instruct} reached usable agreement with Spearman $\rho = 0.543$ ($p < 0.0001$), 95\% within-one-point accuracy, quadratic weighted $\kappa = 0.316$, and MAE 0.717. On quality, the same judge failed with Spearman $\rho = 0.078$ ($p = 0.44$), $\kappa = 0.033$, and MAE 1.562. Binned judge quality scores placed 70 rows at 4, 23 rows at 5, 7 rows at 3, and zero rows below 3. Across the 29 production-pool rows inside the 100-row set, complexity reached $\rho = 0.591$. Quality on those 29 rows stayed weak at $\rho = 0.174$.
+
+\begin{table}[t]
+\centering
+\caption{LLM Judge Validation Against 100 Human Annotations}
+\label{tab:judgeval}
+\setlength{\tabcolsep}{1.5pt}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}llrrrr@{}}
+\toprule
+\textbf{Rater} & \textbf{Dimension} & \textbf{\shortstack[r]{Spearman\\$\rho$}} & \textbf{\shortstack[r]{$p$-value}} & \textbf{\shortstack[r]{Within\\$\pm 1$}} & \textbf{\shortstack[r]{$\kappa$\\(quad)}} \\
+\midrule
+Qwen2.5-7B & Complexity & \textbf{0.543} & $<$0.0001 & 95.0\% & 0.316 \\
+Qwen2.5-7B & Quality & 0.078 & 0.4413 & 54.0\% & 0.033 \\
+\midrule
+Llama-3.1-8B & Complexity & \textbf{0.525} & $<$0.0001 & -- & -- \\
+Llama-3.1-8B & Quality & $-0.084$ & 0.4060 & -- & -- \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\texttt{Llama-3.1-8B-Instruct} showed the exact same split across model families. Qwen and Llama were successful in scoring high for human complexity ($\rho = 0.525$), but they did not do well in terms of quality ($\rho = -0.084$). The models assigned high scores to well-structured, clear Bengali responses that had incorrect information. For example, the entry in row number 55 (human quality score = 1) falsely put the Great Albatross in the Palearctic region and was scored 5.33 points by Qwen and 4.24 points by Llama. The item in row 83 (human quality = 1) included film reviews without any relation to the user input and scored 5.27 points from Qwen and 4.35 points from Llama. An entry in row number 20 (human quality = 1) incorrectly located an Indian community inside Bangladesh, with Qwen assigning the item 5.12 and Llama assigning the item 4.36 points. The judge rubric considered factual accuracy as a top priority. Neither Qwen (7B–8B) nor Llama engaged in any factual verification. As a result, H4 holds true in terms of human complexity but not in terms of quality.
+
+A blind non-circular spot-check evaluated 50 Arm C rows against 50 Arm B rows using the independent \texttt{Llama-3.1-8B-Instruct} rater on a 1 to 5 usefulness scale. Arm C obtained a mean score of 4.124 (95\% CI $[4.088, 4.164]$) as against 4.055 (95\% CI $[4.005, 4.101]$) from Arm B. The gap is small ($+0.070$ on a 5-point scale) but significant (95\% CI $[+0.009, +0.133]$, two-sided bootstrap $p = 0.020$). Circular scoring with the selected Qwen judge inflated the apparent gap to 23.25 versus 17.60 in $c \times q$.
+
+\section{Discussion and Limitations}
+On Bengali instruction data, LLM-judged complexity-by-quality selection (Arm C) did not beat random 10,000-row selection (Arm B) on held-out loss. Two mechanisms explain this result. First, the LLM judge failed to track human factual quality ($\rho = 0.078$). The quality score $q$ acted as a ceilinged fluency rating. Second, $c \times q$ scoring severely under-selected programming code, and that code deficit explained 78.4\% of the held-out loss gap. The code deficit enlarges the gap but does not create it, since Arm C also lost on non-code rows. By contrast, calibrated embedding diversity filtering ($\tau = 0.74$) improved held-out loss and data diversity over score-only selection (Arm E).
+
+The study has limitations. Both 7B and 8B raters failed to match human quality labels. Bangla-Instruct contains synthetic GPT-4o and Claude-3.5 outputs, and fine-tuning on it lowered native BanglaRQA F1 below that of the untrained base model. All runs used one base model (\texttt{Qwen2.5-0.5B-Instruct}), and Arm A used one seed. The language filter removed 20.7\% of code rows from the shared pool. A code-aware filter recovered only 297 of these rows and would not change the score cut that excluded code from Arms C and E. Held-out loss is the only ranking metric, so the study offers no reliable comparison of generation quality. Finally, manual validation covered 100 rows, and Stage 1 Llama token counts differed by roughly 9\% from Stage 5 Qwen token counts.
+
+\section{Conclusion and Future Work}
+Across 16 LoRA runs and 100 human annotations, full-pool training (Arm A) produced the lowest held-out loss. Among 10,000-row subsets, no automated selection rule beat random sampling on held-out loss. Embedding-based diversity filtering at $\tau = 0.74$ lowered held-out loss relative to raw score-only selection. Human validation identified usable agreement among judges in terms of complexity ($\rho = 0.543$), while the measure of factual quality had near-zero level of agreement among judges ($\rho = 0.078$).
+
+These findings suggest five directions for future work. First, a new quality rubric should separate factual correctness from surface fluency and add retrieval-assisted verification. Second, domain-stratified quotas and a code-aware Bengali language filter should prevent the under-selection of code. Third, experiments should extend to 1.5B and 7B base models, to 5K, 20K, and 40K subsets, and to diversity-only selection without judge scores. Fourth, generation quality should be judged on outputs decoded with repetition control, by a judge from a different model family, with length-controlled win rates. Fifth, the cleaned and scored 91K-row pool will be released to support reproducible instruction tuning for Bengali and other Indic languages such as Assamese and Odia.
+
+\section*{Disclosure of AI Use}
+Large language models served as research instruments (judges, scorers, and embedding models), as described in Section~III. An AI assistant was used to edit the language and LaTeX formatting of this manuscript and to help write analysis and plotting code. The pipeline diagram in Fig.~\ref{fig:pipeline} was generated with Google Gemini from the authors' specification and checked against the implemented pipeline. The authors reviewed all text, code, and results and take full responsibility for the content.
+
+\begin{thebibliography}{14}
+
+\bibitem{banglallama}
+A.~K.~Zehady, S.~R.~Dipta, N.~Islam, S.~A.~Mamun, and S.~Karmaker, ``BanglaLlama: LLaMA for Bangla Language,'' \textit{arXiv preprint arXiv:2410.21200}, 2024.
+
+\bibitem{titullms}
+S.~Nahin et al., ``TituLLMs: A Family of Bangla LLMs with Comprehensive Benchmarking,'' in \textit{Findings of the Association for Computational Linguistics: ACL 2025}, 2025, pp. 24831--24847.
+
+\bibitem{tigerllm}
+N.~Raihan et al., ``TigerLLM -- A Family of Bangla Large Language Models,'' \textit{arXiv preprint arXiv:2503.10995}, 2025.
+
+\bibitem{toolate}
+T.~Mahfuz, S.~K.~Dey, R.~Naswan, H.~Adil, K.~S.~Sayeed, and H.~S.~Shahgir, ``Too Late to Train, Too Early to Use? A Study on Necessity and Viability of Low-Resource Bengali LLMs,'' in \textit{Proc. 31st International Conference on Computational Linguistics (COLING)}, 2025.
+
+\bibitem{evalbengali}
+S.~Bhowmik, T.~T.~Dipto, M.~S.~Islam, S.~Hsu, and T.~Reasat, ``Evaluating LLMs' Multilingual Capabilities for Bengali: Benchmark Creation and Performance Analysis,'' \textit{arXiv preprint arXiv:2507.23248}, 2025.
+
+\bibitem{alpagasus}
+L.~Chen et al., ``AlpaGasus: Training a Better Alpaca with Fewer Data,'' in \textit{Proc. International Conference on Learning Representations (ICLR)}, 2024.
+
+\bibitem{deita}
+W.~Liu et al., ``What Makes Good Data for Alignment? A Comprehensive Study of Automatic Data Selection in Instruction Tuning,'' in \textit{Proc. International Conference on Learning Representations (ICLR)}, 2024.
+
+\bibitem{cherryllm}
+M.~Li et al., ``From Quantity to Quality: Boosting LLM Performance with Self-Guided Data Selection for Instruction Tuning,'' in \textit{Proc. NAACL-HLT}, 2024, pp. 7595--7628.
+
+\bibitem{superfiltering}
+M.~Li et al., ``Superfiltering: Weak-to-Strong Data Filtering for Fast Instruction-Tuning,'' in \textit{Proc. Annual Meeting of the Association for Computational Linguistics (ACL)}, 2024, pp. 14255--14273.
+
+\bibitem{coachlm}
+Y.~Liu et al., ``CoachLM: Automatic Instruction Revisions Improve the Data Quality in LLM Instruction Tuning,'' in \textit{Proc. IEEE 40th International Conference on Data Engineering (ICDE)}, 2024.
+
+\bibitem{diversitymatters}
+A.~Bukharin et al., ``Data Diversity Matters for Robust Instruction Tuning,'' in \textit{Findings of the Association for Computational Linguistics: EMNLP 2024}, 2024.
+
+\bibitem{instructeval}
+Y.~K.~Chia et al., ``INSTRUCTEVAL: Towards Holistic Evaluation of Instruction-Tuned Large Language Models,'' in \textit{Proc. ScaleLLM Workshop}, 2024.
+
+\bibitem{largescale}
+H.~Ivison, M.~Zhang, F.~Brahman, P.~W.~Koh, and P.~Dasigi, ``Large-Scale Data Selection for Instruction Tuning,'' \textit{arXiv preprint arXiv:2503.01807}, 2025.
+
+\bibitem{wangsurvey}
+J.~Wang et al., ``A Survey on Data Selection for LLM Instruction Tuning,'' \textit{arXiv preprint arXiv:2402.05123}, 2024.
+
+\end{thebibliography}
+
+\end{document}

@@ -42,6 +42,10 @@ MAX_BATCH = 64
 RQA_NEW_TOKENS = 128                            # ~110 characters; gold answers: p50 18, p90 98
 GEN_NEW_TOKENS = 64 if SMOKE else 1536          # held-out responses in characters: p50 821, p90 1,807, p99.9 3,854
 REPETITION_PENALTY = 1.0                        # plain greedy: the Qwen default 1.1 would penalise byte-level pieces of Bengali
+# v2 (supervisor review): plain greedy looped in 97% of the capped outputs, the untrained base model too, so the held-out
+# generations are redone with the model's released generation_config (sampling + its repetition penalty), seed fixed.
+# MMLU and RQA are not rerun: they cannot rank the arms (chance level / base model best).
+GEN_ONLY = os.environ.get("S07_GEN_ONLY", "1") == "1"
 N_BOOTSTRAP = 10_000
 SEED = 42
 ABSTAIN = "উত্তর নেই"
@@ -93,7 +97,8 @@ def complete_runs(root):
 
 
 def tasks_of(run):
-    return ["mmlu", "rqa"] + (["gen"] if run == "base" or run.endswith(GEN_SEED) else [])
+    gen = ["gen"] if run == "base" or run.endswith(GEN_SEED) else []
+    return gen if GEN_ONLY else ["mmlu", "rqa"] + gen
 
 
 def task_path(task, run):
@@ -279,9 +284,26 @@ def worker(gpu, deadline):
         return [{"id": r["id"], "type": r["type"], "answerable": r["answerable"], "response": a["text"],
                  "tokens": a["tokens"], "hit_limit": a["hit_limit"], **score_rqa(a["text"], r)} for r, a in zip(rows, answers)]
 
+    @torch.no_grad()
+    def sample(model, batch, max_new_tokens):
+        ids, att = left_pad(batch)
+        with amp():     # no decoding overrides: the model's generation_config decides (do_sample, temperature, top_p, ...)
+            out = model.generate(input_ids=ids, attention_mask=att, max_new_tokens=max_new_tokens, pad_token_id=pad,
+                                 use_cache=True)
+        results = []
+        for seq in out[:, ids.shape[1]:].cpu().tolist():
+            end = next((i for i, t in enumerate(seq) if t in stop_ids), None)
+            kept = seq if end is None else seq[:end]
+            results.append({"text": tok.decode(kept, skip_special_tokens=True), "tokens": len(kept), "hit_limit": end is None})
+        return results
+
     def run_gen(model, heldout):
         seqs = [prompt_ids(h["instruction"]) for h in heldout]
-        answers = run_batched(seqs, GEN_BATCH_TOKENS, GEN_NEW_TOKENS, lambda b: greedy(model, b, GEN_NEW_TOKENS))
+        if GEN_ONLY:
+            torch.manual_seed(SEED)
+            print("generation_config:", model.generation_config.to_dict(), flush=True)
+        decode = sample if GEN_ONLY else greedy
+        answers = run_batched(seqs, GEN_BATCH_TOKENS, GEN_NEW_TOKENS, lambda b: decode(model, b, GEN_NEW_TOKENS))
         return [{"id": h["id"], "domain": h["domain"], "instruction": h["instruction"], "response": a["text"],
                  "tokens": a["tokens"], "hit_limit": a["hit_limit"]} for h, a in zip(heldout, answers)]
 
@@ -451,7 +473,8 @@ def main():
     claims.mkdir()
 
     # warm the caches once, so the workers do not race on the downloads
-    load_mmlu(); load_rqa()
+    if not GEN_ONLY:
+        load_mmlu(); load_rqa()
     from huggingface_hub import snapshot_download
     snapshot_download(MODEL_NAME)
 
@@ -459,9 +482,9 @@ def main():
     runs = ["base"] + complete_runs(root)
     if SMOKE:
         runs = [r for r in runs if r in ("base", "arm_B_seed42")]
-    elif len(runs) != 17:
+    elif len(runs) != 17 and not GEN_ONLY:
         raise SystemExit(f"Expected base + 16 complete adapters, found {runs}")
-    queue = sorted(runs, key=lambda r: -len(tasks_of(r)))       # the expensive generation runs first
+    queue = sorted((r for r in runs if tasks_of(r)), key=lambda r: -len(tasks_of(r)))   # the expensive generation runs first
 
     import torch
     n_gpu = torch.cuda.device_count()
@@ -477,7 +500,7 @@ def main():
     missing = [f"{run}/{t}" for run in runs for t in tasks_of(run) if not task_path(t, run).exists()]
     summary.update({"runs": runs, "missing": missing, "worker_exit_codes": codes, "model": MODEL_NAME,
                     "mmlu_revision": MMLU_REV, "rqa_revision": RQA_REV, "gen_new_tokens": GEN_NEW_TOKENS,
-                    "repetition_penalty": REPETITION_PENALTY, "total_minutes": round((time.time() - T0) / 60, 1)})
+                    "repetition_penalty": REPETITION_PENALTY, "gen_only_v2_sampling": GEN_ONLY, "total_minutes": round((time.time() - T0) / 60, 1)})
     (OUT / "stage7_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2), flush=True)
     if missing:
